@@ -1,0 +1,1928 @@
+---
+params:
+  grower: "Apatu Farms"
+title: "2025 harvest and post-harvest report"
+subtitle: "`r params$grower` DRAFT"
+date: last-modified
+date-format: "[Last Updated on] MMMM, YYYY"
+---
+
+```{r}
+#| label: initialisation
+#| message: false
+#| warning: false
+#| echo: false
+
+library(tidyverse)
+
+knitr::opts_chunk$set(echo = F, message = F, warning = F)
+
+grower <- "Apatu Farms"
+
+```
+
+\newpage
+
+# Introduction
+
+The aim of this report is to summarise the 2025 Rockit™ apple harvest and post-harvest activities and performance for Apatu Farms Orchards. This review will present a range of data and statistics, however interpretation and further actions is left up to the orchard owner. The report is intended to document the various aspects of harvest and post-harvest and, where possible compare them against the broader pool of Rockit™ apple.
+
+# Harvest
+
+## Overall Rockit™ apple harvest
+
+In terms of the overall harvest for Rockit™ apple, the picking commenced on 11^th^ February 2025 and continued through to the 4^th^ April spanning 52 days. A comparison of the of the 2024 and the 2025 season is given in @tbl-harvestStats.
+
+```{r}
+#| label: tbl-harvestStats
+#| tbl-cap: "Pool summary statistics for 2022 and 2023 harvest timing"
+
+con <- DBI::dbConnect(odbc::odbc(),    
+                      Driver = "ODBC Driver 18 for SQL Server", 
+                      Server = "abcrepldb.database.windows.net",  
+                      Database = "ABCPackerRepl",   
+                      UID = "abcadmin",   
+                      PWD = "Trauts2018!",
+                      Port = 1433
+)
+
+DB <- DBI::dbGetQuery(con, "SELECT * FROM ma_Bin_DeliveryV")
+
+GBD <- DBI::dbGetQuery(con, "SELECT * FROM ma_Grader_BatchV")
+
+BUHarvestDate <- DBI::dbGetQuery(con, 
+                                 "SELECT 
+	bu.GraderBatchID
+	,MIN(bd.HarvestDate) AS HarvestDate
+	,MIN(st.StorageTypeDesc) AS [Storage type]
+	,MIN(bdg.DamageDesc) AS [Bin damage]
+FROM ma_Bin_UsageT AS bu
+LEFT JOIN
+	ma_Bin_DeliveryT AS bd
+ON bd.BinDeliveryID = bu.BinDeliveryID
+LEFT JOIN
+	sw_Storage_TypeT AS st
+ON st.StorageTypeID = bd.StorageTypeID
+LEFT JOIN
+	ma_Bin_DamageT AS bdg
+ON bdg.BinDamageID = bu.BinDamageID
+WHERE GraderBatchID IS NOT NULL
+AND PresizeFlag = 0
+GROUP BY bu.GraderBatchID"
+)
+
+AltChannel <- DBI::dbGetQuery(con,
+                              "SELECT 
+	bu.BinDeliveryID
+	,se.SeasonDesc AS Season
+	,ctg.CompanyName AS Grower
+	,fa.FarmCode AS RPIN
+	,fa.FarmName AS Orchard
+	,bu.BinQty
+	,cts.CompanyName AS [Alternative channel]
+	,bu.BinDamageID
+FROM ma_Bin_UsageT AS bu
+LEFT JOIN
+	ma_Bin_DeliveryT AS bd
+ON bd.BinDeliveryID = bu.BinDeliveryID
+LEFT JOIN
+	sw_FarmT AS fa
+ON fa.FarmID = bd.FarmID
+LEFT JOIN
+	sw_CompanyT AS ctg
+ON ctg.CompanyID = fa.GrowerCompanyID
+LEFT JOIN
+	sw_CompanyT AS cts
+ON cts.CompanyID = bu.StorageSiteCompanyID
+LEFT JOIN
+	ma_Bin_DamageT AS bdg
+ON bdg.BinDamageID = bu.BinDamageID
+LEFT JOIN
+	sw_SeasonT AS se
+ON se.SeasonID = bd.SeasonID
+WHERE bu.BinDamageID IS NOT NULL"
+                              
+)
+
+DBI::dbDisconnect(con)
+
+
+
+#=============================calculate the days to peak======================================
+
+DBFB <- DB |>
+  filter(Presize == "Field bin") |>
+  rename(BinsReceived = `Bins received`)
+
+MDB <- DBFB |>
+  group_by(Season, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  group_by(Season) |>
+  summarise(maxDailyBins = max(dailyBins)) |>
+  pull(maxDailyBins)
+
+BHD <- DBFB |>
+  group_by(Season, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  filter(dailyBins %in% MDB) |>
+  dplyr::select(-dailyBins)
+
+daysToPeakBins <- DBFB |>
+  group_by(Season, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  group_by(Season) |>
+  mutate(daysTo = as.numeric(HarvestDate - min(HarvestDate))) |>
+  inner_join(BHD, by = c("Season", "HarvestDate")) |>
+  dplyr::select(-c(HarvestDate, dailyBins))
+  
+
+#================================calculate peak daily bins=======================================
+
+peakDailyBins <- DBFB |>
+  group_by(Season, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  group_by(Season) |>
+  summarise(peakDailyBins = max(dailyBins))
+
+#=====================Number of days with daily bin tallies > 1000 bins=========================
+
+daysWithGreaterThan1000Bins <- DBFB |>
+  group_by(Season, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  group_by(Season) |>
+  mutate(bins1000 = if_else(dailyBins >= 1000, 1, 0)) |>
+  summarise(NoOfDayGr1000Bins = sum(bins1000))
+
+#============================number of bins in a given season====================================
+
+seasonBinsPool <- DBFB |>
+  group_by(Season) |>
+  summarise(BinsReceived = sum(BinsReceived, na.rm=T))
+
+#==========================aggregate it all together and put in a table=========================
+
+DBFB |>
+  group_by(Season) |>
+  summarise(minHD = min(HarvestDate), 
+            maxHD = max(HarvestDate)) |> 
+  mutate(seasonLength = maxHD-minHD) |>
+  left_join(seasonBinsPool, by="Season") |>
+  left_join(peakDailyBins, by="Season") |>
+  left_join(daysToPeakBins, by="Season") |>
+  left_join(daysWithGreaterThan1000Bins, by="Season") |>
+  mutate(across(.col=c(BinsReceived:NoOfDayGr1000Bins), ~scales::comma(., accuracy=1.0))) |>
+  flextable::flextable() |>
+  flextable::set_header_labels(Season = "Season", 
+                               minHD = "start", 
+                               maxHD = "finish", 
+                               seasonLength = "length",
+                               BinsReceived = "total",
+                               peakDailyBins = "peak daily",
+                               daysTo = "days to peak", 
+                               NoOfDayGr1000Bins = "days with > 1,000") |>
+  flextable::add_header_row(values = c("","harvest date","bins"),
+                            colwidths = c(1,3,4),
+                            top = TRUE) |>
+  flextable::align(j=c(2:8), align = "center", part="header") |>
+  flextable::align(j=c(4:8), align = "right", part="body") |>
+  flextable::vline(j=c(1,4), part="body") |>
+  flextable::vline(i=2, j=c(1,4), part="header") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+
+```
+
+## `r grower` Harvest Statistics
+
+The harvest summary statistics for `r grower` are given in @tbl-SVharvestStats, @fig-orchDailyBins, @fig-poolDailyBins and @fig-cumDailyBins.  These attempt to show a comparison between the previous season and the pool results. @Fig-cumDailyBins shows the increased rate of harvest in 2025 compared to 2025.
+
+\newpage
+
+```{r}
+#| label: tbl-SVharvestStats
+#| tbl-cap: !expr glue::glue("{params$grower} summary statistics for 2024 and 2025 harvest timing")
+
+#=============================calculate the days to peak======================================
+
+MDB <- DBFB |>
+  filter(Grower == {{grower}}) |>
+  group_by(Season, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  group_by(Season) |>
+  summarise(maxDailyBins = max(dailyBins)) |>
+  pull(maxDailyBins)
+
+BHD <- DBFB |>
+  filter(Grower == {{grower}}) |>
+  group_by(Season, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  filter(dailyBins %in% MDB) |>
+  dplyr::select(-dailyBins)
+
+
+#================================calculate peak daily bins=======================================
+
+peakDailyBins <- DBFB |>
+  filter(Grower == {{grower}}) |>
+  group_by(Season, Orchard, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  group_by(Season,Orchard) |>
+  summarise(peakDailyBins = max(dailyBins)) 
+
+
+#============================number of bins in a given season====================================
+
+seasonBins <- DBFB |>
+  filter(Grower == {{grower}}) |>
+  group_by(Season, Orchard,) |>
+  summarise(BinsReceived = sum(BinsReceived, na.rm=T),
+            .groups = "drop") 
+  
+
+#==========================aggregate it all together and put in a table=========================
+
+DBFB |>
+  filter(Grower == {{grower}}) |>
+  group_by(Season,Orchard) |>
+  summarise(minHD = min(HarvestDate), 
+            maxHD = max(HarvestDate)) |> 
+  mutate(seasonLength = maxHD-minHD) |>
+  left_join(seasonBins, by=c("Season","Orchard")) |>
+  left_join(peakDailyBins, by=c("Season","Orchard")) |>
+  mutate(across(.col=c(BinsReceived,peakDailyBins), ~scales::comma(.,1.0))) |>
+  flextable::flextable() |>
+  flextable::set_header_labels(
+    minHD = "start",
+    maxHD = "finish",
+    seasonLength = "length", 
+    BinsReceived = "total", 
+    peakDailyBins = "peak daily"
+    ) |>
+  flextable::add_header_row(top=TRUE,
+                            values = c("", "Harvest date", "Bins"),
+                            colwidths = c(2,3,2)) |>
+  flextable::hline(i=1, j=c(1:7),flextable::fp_border_default(width = 0), part="header") |> 
+  flextable::hline(i=1, j=c(3:7), part="header") |>
+  flextable::align(j=c(3:7), align="center", part="header") |>
+  flextable::align(j=c(3:7), align="right", part="body") |>
+  flextable::hline(i=4, part="body") |>
+  flextable::merge_v(j = 1) |> 
+  flextable::valign(j = 1, valign = "top") |> 
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+                    
+  
+
+```
+
+```{r}
+#| label: fig-orchDailyBins
+#| fig-cap: !expr glue::glue("histogram of daily bins for {params$grower} through the 2024 and 2025 harvest")
+#| fig-align: center
+#| out-width: 100%
+#| fig-asp: 0.8
+
+orchBH <- DBFB |>
+  filter(Grower == {{grower}}) |>
+  mutate(index = {{grower}}) 
+
+
+orchBH |>
+  group_by(Season, Orchard, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  mutate(plotDate = as.Date(str_c("2024-", as.character(month(HarvestDate)), "-", as.character(day(HarvestDate))))) |>
+  ggplot(aes(x=plotDate, y=dailyBins, fill = Orchard)) +
+  geom_col(alpha=0.7, linewidth=0.15) +
+  facet_wrap(~Season, ncol=1) +
+  labs(x="harvest date",
+       y = "daily bins") +
+  scale_fill_manual(values = c("#a9342c","#48762e","#526280","#f6c13f")) +
+  ggthemes::theme_economist() + 
+  theme(axis.title.x = element_text(margin = margin(t = 10), size = 9),
+        axis.title.y = element_text(margin = margin(r = 10), size = 9),
+        axis.text.y = element_text(size = 7, hjust=1),
+        axis.text.x = element_text(size = 7, angle = 0, hjust = 0.5, vjust = 1),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8),
+        strip.text = element_text(margin = margin(b=2, t=2), size = 8, face="bold"),
+        strip.background = element_rect(fill="#fbf4af"),
+        legend.position = "top")
+```
+
+```{r}
+#| label: fig-poolDailyBins
+#| fig-cap: !expr glue::glue("histogram of daily bins for the pool compared to {params$grower} through the 2024 and 2025 harvest")
+#| fig-align: center
+#| out-width: 96%
+#| fig-asp: 0.8
+
+DBFB |>
+  filter(Season >= 2024,
+         Grower != {{grower}}) |>
+  mutate(index = "pool") |>
+  bind_rows(orchBH) |>
+  group_by(Season, index, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  mutate(plotDate = as.Date(str_c("2024-", as.character(month(HarvestDate)), "-", as.character(day(HarvestDate))))) |>
+  ggplot(aes(x=plotDate, y=dailyBins, colour=index, fill=index)) +
+  geom_col(alpha=0.5, linewidth=0.15) +
+  facet_wrap(~Season, ncol=1) +
+  geom_hline(yintercept = 1000, linetype=3) +
+  annotate("text", x=as.Date("2024-03-30"), y=1050, label = "1,000 bins per day", size=2.5, vjust=0) +
+  labs(x="harvest date",
+       y = "daily bins") +
+  scale_colour_manual(values=c("#a9342c", "#48762e", "#526280", "#aec9e3", "#edb7a7")) +
+  scale_fill_manual(values=c("#a9342c", "#48762e", "#526280", "#aec9e3", "#edb7a7")) +
+  ggthemes::theme_economist() + 
+  theme(axis.title.x = element_text(margin = margin(t = 10), size = 9),
+        axis.title.y = element_text(margin = margin(r = 10), size = 9),
+        axis.text.y = element_text(size = 7, hjust=1),
+        axis.text.x = element_text(size = 7, angle = 0, hjust = 0.5, vjust = 1),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8),
+        strip.text = element_text(margin = margin(b=2, t=2), size = 8),
+        strip.background = element_rect(fill="#fbf4af"),
+        legend.position = "top")
+```
+
+```{r}
+#| label: fig-cumDailyBins
+#| fig-cap: !expr glue::glue("Comparison of {params$grower} cumulative daily bins for 2024 and 2025 harvests")
+#| fig-align: center
+#| out-width: 100%
+#| fig-asp: 0.6
+
+orchBH |>
+  group_by(Season, HarvestDate) |>
+  summarise(dailyBins = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  group_by(Season) |>
+  mutate(cumSumDailyBins = cumsum(dailyBins),
+         day=mday(HarvestDate),
+         month=month(HarvestDate),
+         plotDate = as.Date(paste0("2024-",month,"-", day))) |>
+  ggplot(aes(plotDate, cumSumDailyBins)) +
+  geom_line(aes(colour=factor(Season)), linewidth=1.0) +
+  labs(x = "date",
+       colour = "season") +
+  scale_y_continuous("cumulative daily bin tally", labels = scales::label_comma(accuracy=1.)) +
+  ggthemes::theme_economist() + 
+  scale_colour_manual(values=c("#a9342c", "#48762e", "#526280", "#f6c15f", "#edb7a7")) +
+  theme(axis.title.x = element_text(margin = margin(t = 7)),
+        axis.title.y = element_text(margin = margin(r = 7)),
+        axis.text.y = element_text(size = 8, hjust=1),
+        axis.text.x = element_text(size = 8),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        plot.title = element_text(margin = margin(b = 10)),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8))
+```
+
+## Number of Picks
+
+```{r}
+#| label: tbl-noOfPicks
+#| tbl-cap: !expr glue::glue("Number of bins by pick number, {params$grower}, for the 2024 and 2025 harvest") 
+
+DBFB |>
+  filter(Grower == {{grower}}) |>
+  group_by(Season, PickNo) |>
+  summarise(BinsReceived = sum(BinsReceived),
+            .groups = "drop") |>
+  pivot_wider(id_cols = Season, 
+              names_from = PickNo, 
+              values_from = BinsReceived) |>
+  left_join(seasonBins |>
+              group_by(Season) |>
+              summarise(`Total bins` = sum(BinsReceived)) |>
+              select(c(Season,`Total bins`)), 
+            by="Season") |>
+  mutate(pick1Perc = scales::percent(`1st Pick`/`Total bins`, accuracy=0.1), 
+         pick2Perc = scales::percent(`2nd Pick`/`Total bins`, accuracy=0.1),
+         pick3Perc = scales::percent(`3rd Pick`/`Total bins`, accuracy=0.1),
+         pick4Perc = scales::percent(`4th Pick`/`Total bins`, accuracy=0.1)) |>
+  relocate(pick1Perc, .after = `1st Pick`) |>
+  relocate(pick2Perc, .after = `2nd Pick`) |>
+  relocate(pick3Perc, .after = `3rd Pick`) |>
+  relocate(pick4Perc, .after = `4th Pick`) |>
+  flextable::flextable() |>
+  flextable::set_header_labels(Season = "Season",
+                               `1st Pick` = "Bins",
+                               pick1Perc = "% total bins",
+                               `2nd Pick` = "Bins",
+                               pick2Perc = "% Total bins",
+                               `3rd Pick` = "Bins",
+                               Pick3Perce = "% Total bins",
+                               `4th Pick` = "Bins",
+                               Pick4Perce = "% Total bins",
+                               `Total bins` = "Total bins") |>
+  flextable::add_header_row(values = c("","1st pick","2nd pick","3rd pick","4th pick",""),
+                            colwidths = c(1,2,2,2,2,1),
+                            top = TRUE) |>
+  flextable::align(align = "center", part = "header") |>
+  flextable::align(j=c(2:10), align = "right", part = "body") |>
+  flextable::vline(j=c(1,3,5,7,9), part="body") |>
+  flextable::vline(i=2, j=c(1,3,5,7,9), part="header") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+  
+```
+
+It is typical to pick an orchard more than once. This is particularly true of three dimensional spindle trees which ripen from the outside of the canopy inwards making multiple picks necessary. @tbl-noOfPicks presents the number and proportion of bins that were harvested on the first, second, third or forth picks.
+
+
+# Harvest Maturity
+
+It is well understood that the quality and long term storability of Rockit™ apples depends primarily on the state of maturity at harvest and initial post-harvest treatment. Rockit™ apples now use a PremA96 specific submission profile termed Rockit submission profile or RSP. RSP is divided into six classifications: A, B, C, D, X, I which are detailed in @tbl-RSPclassification.
+
+\newpage
+
+```{r}
+#| label: tbl-RSPclassification
+#| tbl-cap: "RSP classification for submission samples"
+
+RSPMatrix <- tibble(RSP = c("A", "B","B2","C","D","I","X"),
+       SPI = c("2.0-4.0", "2.0-5.0","2.0-4.0","3.0-5.5", ">5.5", "<5.5", ">5.5"),
+       pressure = c("≥8.0", "≥7.5","≥7.2","≥7.0", "≥7.0", "<7.0", "<7.0"),
+       brix = c(rep("≥12.0°", 7)),
+       `foreground colour` = c(rep("≥50% red", 7)),
+       `background colour` = c(rep("light green/ white", 2), rep("white", 5))) 
+
+RSPMatrix |>
+  flextable::flextable() |>
+  flextable::set_header_labels(
+    pressure = "kgf",
+    brix = "°Brix",
+    `foreground colour` = "Foreground",
+    `background colour` = "Background"
+  ) |>
+  flextable::add_header_row(values = c("","Pressure","Soluble solids","colour"),
+                            colwidths = c(2,1,1,2),
+                            top = TRUE) |>
+  flextable::align(align = "center", part = "header") |>
+  flextable::align(j=c(2,3,4,5), align="right", part = "body") |>
+  flextable::align(j=c(6), align="center", part = "body") |>
+  flextable::footnote(i=c(3),j=c(1),
+                      value = flextable::as_paragraph("Picks 1 & 2 Only"),
+                      part = "body",
+                      ref_symbols = c("2")) |>
+  flextable::footnote(i=c(2),j=c(1,2),
+                      value = flextable::as_paragraph(c("RSP - Rockit submission profile",
+                                                        "No Zero readings = China Eligibility")),
+                      part = "header",
+                      ref_symbols = c("1","3")) |>
+  flextable::fontsize(size = 9, part = "footer") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+
+
+```
+
+@tbl-RSPmix shows the performance of the Apatu Farms submission profiles over the 2025 harvest period. 
+
+```{r}
+#| label: tbl-RSPmix
+#| tbl-cap: !expr glue::glue("breakdown of {params$grower} bin submissions, harvest 2025, by bins and proportion")
+
+DBFB |>
+  filter(Grower == {{grower}}) |>
+  group_by(Season, Maturity) |>
+  summarise(BinsReceived = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  pivot_wider(id_cols = Season, 
+              names_from = Maturity, 
+              values_from = BinsReceived,
+              values_fill = 0) |>
+  left_join(seasonBins |>
+              group_by(Season) |>
+              summarise(`Total bins` = sum(BinsReceived)) |>
+              select(c(Season,`Total bins`)), 
+            by="Season") |>
+  mutate(across(.col=c(A:B2), ~replace_na(.,0)),
+         Aperc = scales::percent(A/`Total bins`, 0.1),
+         Bperc = scales::percent(B/`Total bins`, 0.1),
+         Cperc = scales::percent(C/`Total bins`, 0.1),
+         B2perc = scales::percent(B2/`Total bins`, 0.1)) |>
+  relocate(Aperc, .after=A) |>
+  relocate(Bperc, .after=B) |>
+  relocate(Cperc, .after=C) |>
+  relocate(B2perc, .after=B2) |>
+  flextable::flextable() |>
+  flextable::set_header_labels(values = c("Season",rep(c("Bins", "% total"),4),"bins")) |>
+  flextable::add_header_row(values = c("","RSP A","RSP B","RSP C","RSP B2","Total"),
+                            colwidths = c(1,2,2,2,2,1),
+                            top = TRUE) |>
+  flextable::align(j=c(2:10), align = "center", part = "header") |>
+  flextable::align(j=c(2:10), align = "right", part = "body") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+  
+  
+  
+
+                    
+  
+
+```
+
+The aim is to maximise the proportion of RSP A and B fruit relative to C, D, X and I. This is achieved by closely monitoring the maturity parameters (particularly SPI) and using the maturity progression to plan an optimal harvest date.
+
+In terms of SPI the profile of the `r grower` fruit can be plotted against harvest date to get a sense of the proportion of fruit harvested in the different bands described in @tbl-RSPclassification. These are presented in @fig-SPISubmissions, @fig-pressureSubmissions and @fig-brixsubmission for SPI, firmness and brix respectively.
+
+```{r}
+#| label: fig-SPISubmissions
+#| fig-cap: "SPI measurements at bin submission as a function of assessment date.  The RSP classifications are overlaid on the plot"
+#| fig-align: center
+#| out-width: 96%
+#| fig-asp: 0.6
+
+con <- DBI::dbConnect(odbc::odbc(),    
+                      Driver = "ODBC Driver 17 for SQL Server", #"SQLServer", #
+                      Server = "abcrepldb.database.windows.net",  
+                      Database = "ABCPackerRepl",   
+                      UID = "abcadmin",   
+                      PWD = "Trauts2018!",
+                      Port = 1433
+)
+
+labAssDetail <- DBI::dbGetQuery(con, 
+                                "SELECT 
+	                                  LabAssessmentID
+	                                  ,(AVG(FirmnessA) + AVG(FirmnessB))/2 AS Firmness
+	                                  ,AVG(StarchPatternIndex) AS SPI
+                                FROM qa_Lab_Assessment_DetailT
+                                GROUP BY LabAssessmentID"
+)
+
+labAss <- DBI::dbGetQuery(con,
+                          "SELECT 
+	                            la.LabAssessmentID
+	                            ,la.AssessmentDate
+	                            ,se.SeasonDesc AS Season
+	                            ,ctg.CompanyName AS Grower
+	                            ,fa.FarmCode AS RPIN
+	                            ,fa.FarmName AS Orchard
+	                            ,sb.SubdivisionCode AS [Production site]
+	                            ,fbt.BlockCode AS [Management area]
+	                            ,st.SampleType AS [Sample type]
+	                            ,mt.MaturityCode AS Maturity
+	                            ,la.AverageBrixPercentage AS Brix
+                          FROM qa_Lab_AssessmentT AS la
+                          LEFT JOIN
+	                            sw_FarmT AS fa
+                          ON fa.FarmID = la.FarmID
+                          LEFT JOIN
+	                            sw_Farm_BlockT AS fbt
+                          ON fbt.BlockID = la.BlockID
+                          LEFT JOIN
+	                            sw_SubdivisionT AS sb
+                          ON sb.SubdivisionID = la.SubdivisionID
+                          LEFT JOIN
+	                            sw_CompanyT AS ctg
+                          ON ctg.CompanyID = fa.GrowerCompanyID
+                          LEFT JOIN
+	                            sw_Sample_TypeT AS st
+                          ON st.SampleTypeID = la.SampleTypeID
+                          LEFT JOIN 
+	                            sw_SeasonT AS se
+                          ON se.SeasonID = la.SeasonID
+                          LEFT JOIN
+	                            sw_MaturityT AS mt
+                          ON mt.MaturityID = la.MaturityID
+                          WHERE st.SampleTypeID IN (4,6,10)"
+)
+
+DBI::dbDisconnect(con)
+
+SubmissionAss <- labAss |>
+  filter(Season == 2025,
+         Grower == {{grower}},
+         !is.na(Maturity),
+         !(Maturity %in% c("N (Pressure)","N (SPI)", "N (Brix)"))) |>
+  left_join(labAssDetail, by = "LabAssessmentID") 
+
+SubmissionAss |>
+  ggplot(aes(x=AssessmentDate, y = SPI)) +
+  geom_point(size = 2, colour = "#526280") +
+  facet_wrap(~Orchard) +
+  annotate("rect", xmin = min(SubmissionAss$AssessmentDate), xmax = as.POSIXct("2025-04-02 00:00:00"),
+           ymin = 2.0, ymax = 4.0, alpha = 0.1, fill = "#48762e") +
+  annotate("rect", xmin = min(SubmissionAss$AssessmentDate), xmax = as.POSIXct("2025-04-02 00:00:00"),
+           ymin = 4.0, ymax = 5.0, alpha = 0.1, fill = "#526280") +
+  annotate("rect", xmin = min(SubmissionAss$AssessmentDate), xmax = as.POSIXct("2025-04-02 00:00:00"),
+           ymin = 3.0, ymax = 5.5, alpha = 0.1, fill = "#a9342c") +
+  annotate("text", x = as.POSIXct("2025-03-20 12:00:00"), y = 3.0, hjust = 0, vjust=0.5, 
+           label = "RSP A", colour = "#48762e", size = 1.5) +
+  annotate("segment", x= as.POSIXct("2025-03-20 00:00:00"), xend = as.POSIXct("2025-03-20 00:00:00"),
+           y = 2.0, yend = 4.0, colour = "#48762e") +
+  annotate("text", x = as.POSIXct("2025-03-24 12:00:00"), y = 3.5, hjust = 0, vjust=0.5, 
+           label = "RSP B", colour = "#526280", size = 1.5) +
+  annotate("segment", x= as.POSIXct("2025-03-24 00:00:00"), xend = as.POSIXct("2025-03-24 00:00:00"),
+           y = 2.0, yend = 5.0, colour = "#526280") +
+  annotate("text", x = as.POSIXct("2025-03-28 12:00:00"), y = 4.25, hjust = 0, vjust=0.5, 
+           label = "RSP C", colour = "#a9342c", size = 1.5) +
+  annotate("segment", x= as.POSIXct("2025-03-28 00:00:00"), xend = as.POSIXct("2025-03-28 00:00:00"),
+           y = 3.0, yend = 5.5, colour = "#a9342c") +
+  annotate("text", x = as.POSIXct("2025-03-26 00:00:00"), y = 6.0, hjust = 0, vjust=0.5, 
+           label = "RSP D/X", colour = "black", size = 1.5) +
+  scale_x_datetime(expand = expansion(mult = 0, add = 0)) +
+  labs(x = "assessment date",
+       y = "starch pattern index") +
+  ggthemes::theme_economist() + 
+  scale_colour_manual(values=c("#a9342c", "#48762e", "#526280", "#aec9e3", "#edb7a7")) +
+  theme(axis.title.x = element_text(margin = margin(t = 7)),
+        axis.title.y = element_text(margin = margin(r = 7)),
+        axis.text.y = element_text(size = 8, hjust=1),
+        axis.text.x = element_text(size = 8),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        plot.title = element_text(margin = margin(b = 10)),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8))
+  
+
+
+```
+
+```{r}
+#| label: fig-pressureSubmissions
+#| fig-cap: "Pressure measurements at bin submission as a function of assessment date.  The RSP classifications are overlaid on the plot"
+#| fig-align: center
+#| out-width: 100%
+#| fig-asp: 0.6
+
+SubmissionAss |>
+  ggplot(aes(x=AssessmentDate, y = Firmness)) +
+  geom_point(size = 2, colour = "#526280") +
+  facet_wrap(~Orchard) +
+  geom_hline(yintercept = 8.0, colour = "#48762e") +
+  annotate("text", x = as.POSIXct("2025-03-16 00:00:00"), y = 8.02, hjust = 0, vjust=0, 
+           label = "RSP A lower limit", colour = "#48762e", size = 2) +
+  geom_hline(yintercept = 7.5, colour = "#526280") +
+  annotate("text", x = as.POSIXct("2025-03-16 00:00:00"), y = 7.52, hjust = 0, vjust=0, 
+           label = "RSP B lower limit", colour = "#526280", size = 2) +
+  geom_hline(yintercept = 7.2, colour = "#f6c15f") +
+  annotate("text", x = as.POSIXct("2025-03-16 00:00:00"), y = 7.22, hjust = 0, vjust=0, 
+           label = "RSP B2 lower limit", colour = "#f6c15f", size = 2) +
+  geom_hline(yintercept = 7.0, colour = "#a9342c") +
+  annotate("text", x = as.POSIXct("2025-03-16 00:00:00"), y = 7.02, hjust = 0, vjust=0, 
+           label = "RSP C/D lower limit", colour = "#a9342c", size = 2) +
+  annotate("text", x = as.POSIXct("2025-03-04 00:00:00"), y = 6.75, hjust = 0.5, vjust=0, 
+           label = "RSP I/X", colour = "black", size = 2) +
+  #scale_x_datetime(expand = expansion(mult = 0, add = 0)) +
+  labs(x = "assessment date",
+       y = "pressure / kgf") +
+  ggthemes::theme_economist() + 
+  scale_colour_manual(values=c("#a9342c", "#48762e", "#526280", "#aec9e3", "#edb7a7")) +
+  theme(axis.title.x = element_text(margin = margin(t = 7)),
+        axis.title.y = element_text(margin = margin(r = 7)),
+        axis.text.y = element_text(size = 8, hjust=1),
+        axis.text.x = element_text(size = 8),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        plot.title = element_text(margin = margin(b = 10)),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8))
+```
+
+```{r}
+#| label: fig-brixsubmission
+#| fig-cap: "soluable solids for Sunvalley Orchards at maturity submission for 2023 harvest"
+#| fig-align: center
+#| out-width: 100%
+#| fig-asp: 0.6
+
+SubmissionAss |>
+  ggplot(aes(x=AssessmentDate, y = Brix)) +
+  geom_point(size = 2, colour = "#526280") +
+  facet_wrap(~Orchard) +
+  geom_hline(yintercept = 12.0, colour = "#48762e") +
+  annotate("text", x = as.POSIXct("2025-03-15 00:00:00"), y = 12.05, hjust = 0, vjust=0, 
+           label = "lower limit for brix", colour = "#48762e", size = 2.5) +
+  #scale_x_datetime(expand = expansion(mult = 0, add = 0)) +
+  labs(x = "assessment date",
+       y = "soluable solids / \u00B0Brix") +
+  ylim(10,17) +
+  ggthemes::theme_economist() + 
+  scale_colour_manual(values=c("#a9342c", "#48762e", "#526280", "#aec9e3", "#edb7a7")) +
+  theme(axis.title.x = element_text(margin = margin(t = 7)),
+        axis.title.y = element_text(margin = margin(r = 7)),
+        axis.text.y = element_text(size = 8, hjust=1),
+        axis.text.x = element_text(size = 8),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        plot.title = element_text(margin = margin(b = 10)),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8))
+
+```
+
+# Storage
+
+After harvest the bins were dispatched to a number of storage facilities where the consignments were received, pre-cooled and applied with an appropriate dose of 1-MCP (SmartFresh™). In general, bins will either be stored in regular or controlled atmosphere storage. The breakdown of storage by storage type is given for `r grower` for the 2024 and 2025 harvest seasons in @tbl-storageType. @Tbl-stByRPINAndType gives the breakdown of storage type and location for each orchard.
+
+In 2025, `r seasonBins |> filter(Season == 2025) |> summarise(Bins = sum(BinsReceived)) |> pull(Bins)` bins were harvested from `r grower` in `r DBFB |> filter(Grower == {{grower}}, Season == 2025) |> summarise(cons = n()) |> pull(cons)` consignments, each consignment having an average storage time of `r round(GBD |> filter(Grower == {{grower}}, Season == 2025, Presize == "Field bin") |> mutate(StorageDays = as.numeric(PackDate-HarvestDate)) |> summarise(sds = mean(StorageDays, na.rm=T)) |> pull(sds),0)` days.
+
+\newpage
+
+```{r}
+#| label: tbl-storageType
+#| tbl-cap: !expr glue::glue("break down of {params$grower} fruit for 2024 and 2025 by storage type and storage location")
+
+storageTableTotal <- DBFB |>
+  mutate(Storage = if_else(`Storage type` == "CA Smartfresh","CA","RA")) |>
+  filter(Grower == {{grower}}) |>
+  group_by(Season, Storage) |>
+  summarise(BinsReceived = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  pivot_wider(id_cols = c(Season), 
+              names_from = Storage, 
+              values_from = BinsReceived) |>
+  mutate(`Total bins` = CA + RA)
+
+
+
+storageTableTotal |> 
+  flextable::flextable() |>
+  flextable::set_header_labels(values = c(c("season", "CA", "RA", "Total"))) |>
+  flextable::add_header_row(values = c("","Bins by storage type"),
+                            colwidths = c(1,3),
+                            top = TRUE) |>
+  flextable::align(j=c(2:4),align="center", part="header") |>
+  flextable::align(j=c(2:4), align = "right", part = "body") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+  
+
+```
+
+```{r}
+#| label: tbl-stByRPINAndType
+#| tbl-cap: "Bins by RPIN and storage type for 2025"
+
+StorageTableByRPINTot <- DBFB |>
+  mutate(Storage = if_else(`Storage type` == "CA Smartfresh","CA","RA"),
+         `Storage site` = if_else(`Storage site` == "Kirkwood Road", "Te Ipu Packhouse (RO)",`Storage site`)) |>
+  filter(Grower == {{grower}},
+         Season == 2025) |>
+  group_by(Storage, `Storage site`) |>
+  summarise(BinsReceived = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  pivot_wider(names_from = c(Storage,`Storage site`), 
+              values_from = BinsReceived,
+              values_fill = 0) |>
+  mutate(Orchard = "Total")
+
+
+storageTableByRPIN <- DBFB |>
+  mutate(Storage = if_else(`Storage type` == "CA Smartfresh","CA","RA"),
+         `Storage site` = if_else(`Storage site` == "Kirkwood Road", "Te Ipu Packhouse (RO)",`Storage site`)) |>
+  filter(Grower == {{grower}},
+         Season == 2025) |>
+  group_by(Orchard, Storage, `Storage site`) |>
+  summarise(BinsReceived = sum(BinsReceived, na.rm=T),
+            .groups = "drop") |>
+  pivot_wider(id_cols = c(Orchard), 
+              names_from = c(Storage,`Storage site`), 
+              values_from = BinsReceived,
+              values_fill = 0)
+  
+storageTableByRPIN |> 
+  bind_rows(StorageTableByRPINTot) |>
+  flextable::flextable() |>
+  flextable::separate_header() |>
+  flextable::hline(i=c(1), j=c(2:6), part = "header") |>
+  flextable::hline(i=4, part="body") |>
+  flextable::bold(bold = TRUE, part="header") |>
+  flextable::bold(i=5, bold = TRUE, part="body") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+
+```
+
+\newpage
+
+# Packing
+
+The first batch of `r grower` fruit was packed on `r GBD |> filter(Grower == {{grower}}, Season == 2025) |> summarise(firstBatch = min(PackDate)) |> pull(firstBatch)` and the last batch on `r GBD |> filter(Grower == {{grower}}, Season == 2025) |> summarise(firstBatch = max(PackDate)) |> pull(firstBatch)`. The distribution of bins and pack dates is given in @fig-binsByackDate. the overall `r grower` pack-out for 2025 was `r scales::percent((GBD |> filter(Grower == {{grower}}, Presize=="Field bin") |> group_by(Season) |> summarise(InputKgs = sum(InputKgs, na.rm=T), RejectKgs = sum(RejectKgs, na.rm=T)) |> mutate(packOut = 1-RejectKgs/InputKgs))[[2,4]],0.01)` compared to `r scales::percent((GBD |> filter(Grower == {{grower}}, Presize=="Field bin") |> group_by(Season) |> summarise(InputKgs = sum(InputKgs, na.rm=T), RejectKgs = sum(RejectKgs, na.rm=T)) |> mutate(packOut = 1-RejectKgs/InputKgs))[[1,4]],0.01)` in 2024. This compares to overall pool pack-outs of `r scales::percent((GBD |> filter(Presize=="Field bin") |> group_by(Season) |> summarise(InputKgs = sum(InputKgs, na.rm=T), RejectKgs = sum(RejectKgs, na.rm=T)) |> mutate(packOut = 1-RejectKgs/InputKgs))[[1,4]],0.01)` and `r scales::percent((GBD |> filter(Presize=="Field bin") |> group_by(Season) |> summarise(InputKgs = sum(InputKgs, na.rm=T), RejectKgs = sum(RejectKgs, na.rm=T)) |> mutate(packOut = 1-RejectKgs/InputKgs))[[2,4]],0.01)` for 2024 and 2025 seasons respectively.
+
+@Tbl-BinAccounting shows the bins tipped, bins sent to alternative channels and the damaged bins.  These are reconciles with the bins received.  At the time of writing this report no `r grower` bins remained in storage.
+
+The comparison of `r grower` batches with the rest of the pool is visualised in @fig-poolvsOrchards with pack-out as a function of storage days. The `r grower` batches are in red and highlighted; the individual pool batches are greyed out but provide useful context when comparing the pool with a particuar orchard. The conditional mean value of pack-out as a function of storage days was modeled for RA and CA storage types and is overlaid on the curve presented in @fig-poolvsOrchards.
+
+```{r}
+#| label: tbl-PackedBinsSummary
+#| tbl-cap: "Summary of packed bins by storage type and storage location for Apatu Farms orchards"
+
+BinsTippedByPackSiteAndStorageTot <- GBD |>
+  filter(Grower == {{grower}},
+         Season == 2025,
+         Presize == "Field bin") |>
+  left_join(BUHarvestDate, by = "GraderBatchID") |>
+  mutate(HarvestDate = coalesce(HarvestDate.x, HarvestDate.y),
+         `Storage type` = coalesce(`Storage type.x`, `Storage type.y`),
+         Storage = if_else(`Storage type` == "CA Smartfresh","CA","RA")) |>
+  select(-c(HarvestDate.x, HarvestDate.y, `Storage type.x`, `Storage type.y`)) |>
+  filter(is.na(`Bin damage`)) |>
+  group_by(`Packing site`,Storage) |>
+  summarise(`Bins tipped` = sum(FieldBinsTipped, na.rm=T),
+            .groups = "drop") |>
+  pivot_wider(names_from = c(Storage,`Packing site`),
+              values_from = `Bins tipped`,
+              values_fill = 0) |>
+  mutate(Orchard = "Total") |>
+  relocate(Orchard, .before = `CA_Kiwi crunch (FV)`)
+
+BinsTippedByPackSiteAndStorage <- GBD |>
+  filter(Grower == {{grower}},
+         Season == 2025,
+         Presize == "Field bin") |>
+  left_join(BUHarvestDate, by = "GraderBatchID") |>
+  mutate(HarvestDate = coalesce(HarvestDate.x, HarvestDate.y),
+         `Storage type` = coalesce(`Storage type.x`, `Storage type.y`),
+         Storage = if_else(`Storage type` == "CA Smartfresh","CA","RA")) |>
+  select(-c(HarvestDate.x, HarvestDate.y, `Storage type.x`, `Storage type.y`)) |>
+  filter(is.na(`Bin damage`)) |>
+  group_by(Orchard,`Packing site`,Storage) |>
+  summarise(`Bins tipped` = sum(FieldBinsTipped, na.rm=T),
+            .groups = "drop") |>
+  pivot_wider(id_cols = Orchard,
+              names_from = c(Storage,`Packing site`),
+              values_from = `Bins tipped`,
+              values_fill = 0)
+  
+BinsTippedByPackSiteAndStorage |>
+  bind_rows(BinsTippedByPackSiteAndStorageTot) |>
+  flextable::flextable() |>
+  flextable::separate_header() |>
+  flextable::hline(i=c(1), j=c(2:7), part = "header") |>
+  flextable::hline(i=4, part="body") |>
+  flextable::bold(bold = TRUE, part="header") |>
+  flextable::bold(i=5, bold = TRUE, part="body") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+
+```
+
+\newpage
+
+```{r}
+#| label: tbl-BinAccounting
+#| tbl-cap: "Summary of bins by activity and destination for Apatu Farms by orchard"
+
+AltChanByRPIN <- AltChannel |>
+  filter(Grower == {{grower}},
+         Season == 2025,
+         BinDamageID %in% c(31,32,33,35,38)) |>
+  group_by(Orchard) |>
+  summarise(AltBinQty = sum(BinQty))
+
+DamagedBins <- AltChannel |>
+  filter(Grower == {{grower}},
+         Season == 2025,
+         !(BinDamageID %in% c(31,32,33,35,38))) |>
+  group_by(Orchard) |>
+  summarise(DamagedBinQty = sum(BinQty))
+
+BinsReceived <- DBFB |>
+  filter(Grower == {{grower}},
+         Season == 2025) |>
+  group_by(Orchard) |>
+  summarise(BinsReceived = sum(BinsReceived))
+
+BinAccounting <- GBD |>
+  filter(Grower == {{grower}},
+         Season == 2025,
+         Presize == "Field bin") |>
+  left_join(BUHarvestDate, by = "GraderBatchID") |>
+  mutate(HarvestDate = coalesce(HarvestDate.x, HarvestDate.y),
+         `Storage type` = coalesce(`Storage type.x`, `Storage type.y`),
+         Storage = if_else(`Storage type` == "CA Smartfresh","CA","RA")) |>
+  select(-c(HarvestDate.x, HarvestDate.y, `Storage type.x`, `Storage type.y`)) |>
+  group_by(Orchard) |>
+  summarise(`Bins tipped` = sum(FieldBinsTipped, na.rm=T),
+            .groups = "drop") |>
+  left_join(AltChanByRPIN, by="Orchard") |>
+  left_join(DamagedBins, by = "Orchard") |>
+  mutate(AltBinQty = replace_na(AltBinQty,0),
+         DamagedBinQty = replace_na(DamagedBinQty,0),
+         BinProcessed = `Bins tipped`+AltBinQty+DamagedBinQty) |>
+  left_join(BinsReceived, by="Orchard") 
+
+BinAccountingTotal <- BinAccounting |>
+  summarise(across(.cols = c(`Bins tipped`:BinsReceived), ~sum(.))) |>
+  mutate(Orchard = "Total") |>
+  relocate(Orchard, .before = `Bins tipped`)
+
+BinAccounting |>
+  bind_rows(BinAccountingTotal) |>
+  mutate(across(.cols = c(`Bins tipped`:BinsReceived), ~scales::comma(.,1.0))) |>
+  flextable::flextable() |>
+  flextable::set_header_labels(
+    Orchard = "Orchard", 
+    `Bins tipped` = "Tipped",
+    AltBinQty = "Alternative",
+    DamagedBinQty = "Damaged",
+    BinProcessed = "Processed",
+    BinsReceived = "Received") |>
+  flextable::add_header_row(values = c("","Bins"),
+                            colwidths = c(1,5)) |>
+  flextable::hline(i=1, j=c(1:6), flextable::fp_border_default(width = 0), part="header") |>
+  flextable::hline(i=1, j=c(2:6), part="header") |>
+  flextable::vline(j=c(4,5),part="body") |>
+  flextable::vline(i=2,j=c(4,5),part="header") |>
+  flextable::align(j=c(2:6), align="center", part="header") |>
+  flextable::align(j=c(2:6), align="right", part="body") |>
+  flextable::bold(bold=TRUE, part="header") |>
+  flextable::bold(i=5, bold=TRUE, part="body") |>
+  flextable::hline(i=4, part="body") |>
+  flextable::footnote(i=2,j=3,value = flextable::as_paragraph("Alternative denotes sales channels that are not the Rockit export programme"),
+                      ref_symbols = c("1"), part = "header") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+  
+
+```
+
+```{r}
+#| label: fig-binsByackDate
+#| fig-cap: !expr glue::glue("distribution of bins packed by pack date for {params$grower} during the 2025 growing season")
+#| fig-align: center
+#| out-width: 100%
+#| fig-asp: 0.6
+
+GBD |>
+  filter(Grower == {{grower}},
+         Season == 2025) |>
+  group_by(PackDate, Orchard) |>
+  summarise(BinsTipped = sum(FieldBinsTipped, na.rm=T)) |>
+  ggplot(aes(x = PackDate, y = BinsTipped)) +
+  geom_col(alpha = 1.0, width=1.0) +
+  facet_wrap(~Orchard) +
+  ggthemes::theme_economist() + 
+  scale_colour_manual(values=c("#a9342c", "#48762e", "#526280", "#f6c15f","#aec9e3", "#edb7a7")) +
+  scale_fill_manual(values=c("#a9342c", "#48762e", "#526280", "#f6c15f","#aec9e3", "#edb7a7")) +
+  theme(axis.title.x = element_text(margin = margin(t = 7)),
+        axis.title.y = element_text(margin = margin(r = 7)),
+        axis.text.y = element_text(size = 8, hjust=1),
+        axis.text.x = element_text(size = 8),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        plot.title = element_text(margin = margin(b = 10)),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8))
+
+
+```
+
+```{r}
+#| label: fig-poolvsOrchards
+#| fig-cap: !expr glue::glue("pack out per consignment for 2023 post-harvest.  Highlighted batches are from {params$grower}")
+#| fig-align: center
+#| out-width: 100%
+#| fig-asp: 0.6
+
+
+
+#====================================RA Phase===================================
+
+GBDwSF <- GBD |>
+  filter(Season == 2025,
+         Presize == "Field bin") |>
+  left_join(BUHarvestDate, by = "GraderBatchID") |>
+  mutate(HarvestDate = coalesce(HarvestDate.x, HarvestDate.y),
+         `Storage type` = coalesce(`Storage type.x`, `Storage type.y`),
+         Storage = if_else(`Storage type` == "CA Smartfresh","CA","RA"),
+         Packout = 1-RejectKgs/InputKgs,
+         StorageDays = as.numeric(PackDate-HarvestDate)) |>
+  select(-c(HarvestDate.x, HarvestDate.y, `Storage type.x`, `Storage type.y`)) |>
+  filter(is.na(`Bin damage`))
+
+GBDwSFRA <- GBDwSF |>
+  filter(Storage == "RA")
+
+modelNLS <- nls(Packout ~ alpha *exp(beta * StorageDays) + theta, 
+             data=GBDwSFRA,
+             control = nls.control(maxiter = 1000),
+             start=list(alpha=20, beta=-.05, theta=75))
+
+newdata <- GBDwSFRA |>
+  select(StorageDays)
+
+modeledCurveRA <- tibble(fitted = predict(modelNLS, newdata = newdata, interval = "none"))
+
+PONL <- GBDwSFRA |>
+  bind_cols(modeledCurveRA)
+         
+#=======================================CA Phase================================
+
+GBDwSFCA <- GBDwSF |>
+  filter(Storage == "CA") 
+
+modelLM = lm(Packout ~ StorageDays, data=GBDwSFCA)
+
+newdata = GBDwSFCA |>
+  select(StorageDays)
+
+modeledCurveCA <- tibble(fitted = predict(modelLM, newdata = newdata, interval = "none"))
+
+POLM <- GBDwSFCA |>
+  bind_cols(modeledCurveCA)
+
+#=======================Assemble the tibble for plotting========================
+
+fullPO <- PONL |>
+  bind_rows(POLM) |>
+  filter(!(Storage == "CA" & StorageDays < 100))
+
+SVPO <- GBDwSF |>
+  filter(Grower == {{grower}}) |>
+  mutate(index = {{grower}})
+
+GBDwSF |>
+  mutate(index = "pool") |>
+  bind_rows(SVPO) |>
+  ggplot(aes(x=StorageDays, y=Packout)) +
+  geom_point(aes(colour=index), size = 2) +
+  geom_line(data = fullPO, 
+            aes(x = StorageDays, y = fitted, linetype = Storage), 
+            colour = "grey60",
+            linewidth = 1) +
+  labs(x = "storage days",
+       y = "pack-out / %",
+       colour = " ",
+       linetype = "storage type") +
+  ggthemes::theme_economist() + 
+  scale_y_continuous(labels = scales::label_percent(accuracy = 1.0)) +
+  scale_colour_manual(values=c("#a9342c","grey80")) +
+  theme(axis.title.x = element_text(margin = margin(t = 7)),
+        axis.title.y = element_text(margin = margin(r = 7)),
+        axis.text.y = element_text(size = 8, hjust=1),
+        axis.text.x = element_text(size = 8),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        plot.title = element_text(margin = margin(b = 10)),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8))
+
+
+```
+
+\newpage
+
+# Product split in 2025
+
+As part of the 2025 post harvest operation, field bins were either tipped and processed into finished goods or were packed in transit packs (either export bins, Z-packs or MB-packs) for later repacking in market (China).  Transit packs represented almost 60% of all the product processed (on an RTE basis).  With the remaining 40% going directly into finished goods (tubes and family packs) for export.
+
+In terms of the `r grower` orchards the mix of finished goods to transit packs is given in @tbl-splitofTransitFG.  This is compared with the total Apatu and overall pool.
+
+
+
+```{r}
+#| label: tbl-splitofTransitFG
+#| tbl-cap: "Split of transit packs (for in-market repacking) and finished goods, by RTE"
+
+source("../CommonFunctions/getSQL.r")
+
+con <- DBI::dbConnect(odbc::odbc(),    
+                      Driver = "ODBC Driver 18 for SQL Server", 
+                      Server = "abcrepldb.database.windows.net",  
+                      Database = "ABCPackerRepl",   
+                      UID = "abcadmin",   
+                      PWD = "Trauts2018!",
+                      Port = 1433
+)
+
+PalletDetail <- DBI::dbGetQuery(con, getSQL("../SQLQueryRepo/SQLFiles2024/PalletDetail.sql"))
+
+DBI::dbDisconnect(con)
+
+PalletDetail2025 <- PalletDetail |>
+  filter(Season == 2025,
+         Grower == {{grower}}) |>
+  mutate(`Pack format` = case_when(`Pack type` %in% c("Red/Green Normal Tube Pack", "RDT Family Pack 16T", 
+                                                      "Green Tall Tube Pack"," Blue Normal Tube Pack", 
+                                                      "RSC Snack Pack 63mm Blue", "RSC Family Pack 10T Green",
+                                                      "RSC Family Pack 16T","RDT Shuttle Pack", 
+                                                      "RDT 139 Shuttle Pack","RSC Family Pack 8T") ~ "Finished Goods",
+                                   TRUE ~ "Transit")) |>
+  group_by(Orchard,`Pack format`) |>
+  summarise(RTEs = sum(RTEs, na.rm=T)) |>
+  mutate(PropRTEs = RTEs/sum(RTEs)) 
+
+PalletDetail2025_wide <- PalletDetail2025 |>
+  pivot_wider(id_cols = Orchard,
+              names_from = `Pack format`,
+              values_from = PropRTEs,
+              values_fill = 0)
+  
+PalletDetail2025Total <- PalletDetail2025 |>
+  ungroup() |>
+  group_by(`Pack format`) |>
+  summarise(RTEs = sum(RTEs)) |>
+  mutate(PropRTEs = RTEs/sum(RTEs)) |>
+  select(-RTEs) |>
+  pivot_wider(names_from = `Pack format`,
+              values_from = PropRTEs) |>
+  mutate(Orchard = "Total") |>
+  relocate(Orchard, .before = `Finished Goods`)
+
+PalletDetail2025Pool <- PalletDetail |>
+  filter(Season == 2025) |>
+  mutate(`Pack format` = case_when(`Pack type` %in% c("Red/Green Normal Tube Pack", "RDT Family Pack 16T", 
+                                                      "Green Tall Tube Pack"," Blue Normal Tube Pack", 
+                                                      "RSC Snack Pack 63mm Blue", "RSC Family Pack 10T Green",
+                                                      "RSC Family Pack 16T","RDT Shuttle Pack", 
+                                                      "RDT 139 Shuttle Pack","RSC Family Pack 8T") ~ "Finished Goods",
+                                   TRUE ~ "Transit")) |>
+  group_by(`Pack format`) |>
+  summarise(RTEs = sum(RTEs, na.rm=T)) |>
+  mutate(PropRTEs = RTEs/sum(RTEs)) |>
+  select(-RTEs) |>
+  pivot_wider(names_from = `Pack format`,
+              values_from = PropRTEs,
+              values_fill = 0) |>
+  mutate(Orchard = "Pool") |>
+  relocate(Orchard, .before = `Finished Goods`)
+
+PalletDetail2025Table <- PalletDetail2025_wide |>
+  bind_rows(PalletDetail2025Total) |>
+  bind_rows(PalletDetail2025Pool) |>
+  mutate(across(.cols = c(`Finished Goods`,Transit), ~scales::percent(.,0.01))) 
+
+PalletDetail2025Table |>
+  flextable::flextable() |>
+  flextable::align(j=c(2,3), align="right", part="body") |>
+  flextable::align(j=c(2,3), align = "center", part="header") |>
+  flextable::hline(i=c(4,5), part="body") |>
+  flextable::bold(i=c(5,6), bold=TRUE, part="body") |>
+  flextable::bold(bold=TRUE, part="header") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 7)
+
+
+```
+
+\newpage
+
+# RTEs packed
+
+One expression of yield is using Rockit Tube Equivalents (RTEs) as the numerator (rather than bins). RTEs, is a better representation of what is being delivered to the market to be sold. RTEs per bin is also another useful measure of orchard performance. tbl-RTEsPerBin shows `r grower` RTEs for 2024 and 2025.
+
+```{r}
+#| label: tbl-RTEsPerBin
+#| tbl-cap: !expr glue::glue("RTEs by sizeband for {params$grower} for 2024 and 2025 post-harvest periods")
+
+con <- DBI::dbConnect(odbc::odbc(),    
+                      Driver = "ODBC Driver 18 for SQL Server", 
+                      Server = "abcrepldb.database.windows.net",  
+                      Database = "ABCPackerRepl",   
+                      UID = "abcadmin",   
+                      PWD = "Trauts2018!",
+                      Port = 1433
+)
+
+RTEsFromPTV <- DBI::dbGetQuery(con, "SELECT * FROM fi_Pool_TransactionV")
+
+DBI::dbDisconnect(con)
+
+GBDStripped <- GBD |>
+  select(c(GraderBatchID,Grower,Orchard))
+
+GrowerRTEs <- RTEsFromPTV |>
+  mutate(GraderBatchID = coalesce(GraderBatchID,PresizeGraderBatchID)) |>
+  left_join(GBD |>
+              select(c(GraderBatchID,Grower,Orchard)), 
+            by = "GraderBatchID") |>
+  filter(Season == 2025,
+         Grower == {{grower}}) |>
+  mutate(`Pool description` = str_sub(`Pool description`,15,-1),
+         PoolDesc = case_when(`Pool description` %in% c("0","140","145","160","165") ~ "Mixed",
+                              TRUE ~ `Pool description`)) |>
+  group_by(Orchard,PoolDesc) |>
+  summarise(RTEs = sum(TransRTE, na.rm=T))
+
+GrowerRTEs_wide <- GrowerRTEs |>
+  pivot_wider(id_cols = Orchard,
+              names_from = PoolDesc,
+              values_from = RTEs,
+              values_fill = 0) |>
+  mutate(`53`= 0) |>
+  relocate(`53`, .before = `58`) |>
+  rowwise() |>
+  mutate(`Total RTEs` = sum(c_across(`53`:Mixed)))
+
+GrowerRTEs_wideTot <- GrowerRTEs_wide |>
+  ungroup() |>
+  summarise(across(.cols = c(`53`:`Total RTEs`), ~sum(.))) |>
+  mutate(Orchard = "Total") |>
+  relocate(Orchard, .before = `53`)
+    
+GrowerRTEs_wide |>
+  bind_rows(GrowerRTEs_wideTot) |>
+  mutate(across(.cols = c(`53`:`Total RTEs`), ~scales::comma(.,1.0))) |>
+  flextable::flextable() |>
+  flextable::add_header_row(top = TRUE,
+                            values = c("","RTEs by Size band (mm)",""),
+                            colwidths = c(1,6,1)) |>
+  flextable::hline(i=1, j=c(1:8), flextable::fp_border_default(width = 0), part="header") |>
+  flextable::hline(i=1, j=c(2:7), part="header") |>
+  flextable::align(j=c(2:8), align="right", part="body") |>
+  flextable::align(j=c(2:8), align="center", part="header") |>
+  flextable::bold(bold=TRUE, part="header") |>
+  flextable::bold(i=5, bold = TRUE, part="body") |>
+  flextable::hline(i=4, part="body") |>
+  flextable::autofit() |>
+  flextable::fit_to_width(max_width = 6)
+  
+
+
+```
+
+# Defect Profile
+
+It is useful to examine the defect profile and compare to previous years and the pool. In the case of `r grower` the defect profile (top 20 defects) is presented in @fig-defectProfile, which contrasts the respective profiles of the pool and the 2022 and 2023 post-harvest results for `r grower`. This data is taken from the assessments performed at the time of packing and is generally representative of the entire batch. The defect percentages are normalised to the entire batch (i.e. the percentage given are for a specific defect as a proportion of the entire batch). The top 20 defects are referenced to the pool defect for 2025.
+
+```{r}
+#| label: fig-defectProfile
+#| fig-cap: !expr glue::glue("top 20 defects for {params$grower} for 2024 and 2025 compared to the pool")
+#| fig-align: center
+#| out-width: 96%
+#| fig-asp: 0.8
+
+con <- DBI::dbConnect(odbc::odbc(),    
+                      Driver = "ODBC Driver 18 for SQL Server", 
+                      Server = "abcrepldb.database.windows.net",  
+                      Database = "ABCPackerRepl",   
+                      UID = "abcadmin",   
+                      PWD = "Trauts2018!",
+                      Port = 1433
+)
+
+DefectAssessments <- DBI::dbGetQuery(con,
+                           "SELECT 
+	                              AssessmentID,
+	                              Season,
+	                              GraderBatchID,
+	                              TemplateName,
+	                              BinDeliveryID,
+	                              AssessmentDateTime,
+	                              SampleQty
+                            FROM qa_AssessmentT AS qa
+                            INNER JOIN
+	                              (
+	                              SELECT 
+		                                TemplateID,
+		                                TemplateName
+	                              FROM qa_TemplateT
+	                              WHERE TemplateID IN (13,14,28)
+	                              ) AS qt
+                            ON qt.TemplateID = qa.TemplateID
+                            INNER JOIN
+	                              (
+	                              SELECT
+		                                SeasonID,
+		                                SeasonDesc AS Season
+	                              FROM sw_SeasonT
+	                              ) AS st
+                            ON st.SeasonID = qa.SeasonID")
+
+Defects <- DBI::dbGetQuery(con,
+                           "SELECT 
+	                              AssessmentDefectID,
+	                              AssessmentID,
+	                              Defect,
+	                              DefectQty
+                            FROM qa_Assessment_DefectT AS qad
+                            INNER JOIN
+	                              (
+	                              SELECT
+		                                DefectID,
+		                                Defect
+	                              FROM qa_DefectT
+	                              ) AS dt
+                            ON dt.DefectID = qad.DefectID")
+
+DBI::dbDisconnect(con)
+
+SampleQty <- DefectAssessments |>
+  mutate(AssessmentDate = as.Date(AssessmentDateTime)) |>
+  group_by(GraderBatchID) |>
+  summarise(SampleQty = sum(SampleQty, na.rm=T))
+
+POPop <- GBD |>
+  filter(Presize == "Field bin") |>
+  group_by(Season) |>
+  summarise(InputKgs = sum(InputKgs, na.rm=T),
+            RejectKgs = sum(RejectKgs, na.rm=T)) |>
+  mutate(Packout = 1-RejectKgs/InputKgs)
+
+POGrow <- GBD |>
+  filter(Presize == "Field bin",
+         Grower == {{grower}}) |>
+  group_by(Season) |>
+  summarise(InputKgs = sum(InputKgs, na.rm=T),
+            RejectKgs = sum(RejectKgs, na.rm=T)) |>
+  mutate(Packout = 1-RejectKgs/InputKgs)
+
+#===================Defect Summary==============================================
+
+DefectSummary <- Defects |>
+  left_join(DefectAssessments |> select(c(AssessmentID, GraderBatchID)),
+             by = "AssessmentID") |>
+  group_by(GraderBatchID, Defect) |>
+  summarise(DefectQty = sum(DefectQty),
+            .groups = "drop") |>
+  left_join(SampleQty, by = "GraderBatchID") |>
+  left_join(GBD |> select(c(GraderBatchID, Season, PackDate, InputKgs, RejectKgs)),
+            by = "GraderBatchID") |>
+  mutate(DefectProp = (DefectQty/SampleQty)*(RejectKgs/InputKgs),
+         DefectPercent = scales::percent(DefectProp, 0.01)) |>
+  filter(!is.na(DefectProp))
+
+
+#===================get the top 20 defects for 2023=============================
+
+top20 <- DefectSummary |>
+  filter(Season == 2025) |>
+  group_by(Defect) |>
+  summarise(DefectQty = sum(DefectQty, na.rm=T),
+            SampleQty = sum(SampleQty, na.rm=T),
+            .groups = "drop") |>
+  mutate(DefProp = (1-POPop[[2,4]])*(DefectQty/SampleQty)) |>
+  slice_max(DefProp, n=20) |>
+  pull(Defect)
+
+#=====================get the pool data=========================================
+
+pool <- DefectSummary |>
+  filter(Season == 2025,
+         Defect %in% top20) |>
+  mutate(Defect = factor(Defect, levels = top20),
+         Defect = fct_rev(Defect)) |>
+  group_by(Defect) |>
+  summarise(DefectQty = sum(DefectQty, na.rm=T),
+            SampleQty = sum(SampleQty, na.rm=T),
+            .groups = "drop") |>
+  mutate(DefProp = (1-POPop[[2,4]])*(DefectQty/SampleQty), 
+         index = "Pool 2025") |>
+  dplyr::select(c(Defect, DefProp, index))
+  
+
+#===================pull in pool and 2024 data==================================
+
+DefectSummary |>
+  left_join(GBD |>
+              select(c(GraderBatchID,Grower,Orchard)),
+            by = "GraderBatchID") |>
+  filter(Grower == {{grower}},
+         Defect %in% top20) |>
+  mutate(Defect = factor(Defect, levels = top20),
+         Defect = fct_rev(Defect)) |>
+  group_by(Season, Defect) |>
+  summarise(DefectQty = sum(DefectQty, na.rm=T),
+            SampleQty = sum(SampleQty, na.rm=T),
+            .groups = "drop") |>
+  mutate(DefProp = if_else(Season == 2024, 
+                           (1-POGrow[[1,4]])*(DefectQty/SampleQty),
+                           (1-POGrow[[2,4]])*(DefectQty/SampleQty)),
+         index = if_else(Season == 2024,
+                         str_c({{grower}}, " 2024"),
+                         str_c({{grower}}, " 2025"))) |>
+  dplyr::select(c(Defect, DefProp, index)) |>
+  bind_rows(pool) |>
+  ggplot(aes(x = Defect, y = DefProp)) +
+  geom_col(colour = "#a9342c", fill = "#a9342c", alpha = 0.5) +
+  coord_flip() +
+  facet_wrap(~index) +
+  labs(x = "Defect description",
+       y = "Defect proportion") +
+  scale_y_continuous(labels = scales::label_percent(accuracy = 0.1)) +
+  ggthemes::theme_economist() + 
+  scale_fill_manual(values=c("#a9342c", "#48762e", "#526280", "#aec9e3", "#edb7a7")) +
+  scale_colour_manual(values=c("#a9342c", "#48762e", "#526280", "#aec9e3", "#edb7a7")) +
+  theme(axis.title.x = element_text(margin = margin(t = 7)),
+        axis.title.y = element_text(margin = margin(r = 7)),
+        axis.text.y = element_text(size = 7, hjust=1),
+        axis.text.x = element_text(size = 7),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        plot.title = element_text(margin = margin(b = 10)),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8),
+        panel.spacing.x = unit(0.5, "cm"), 
+        strip.text = element_text(margin = margin(b=2, t=2), size = 8),
+        strip.background = element_rect(fill="#fbf4af"))
+  
+
+
+
+
+```
+In terms of the `r grower` individual orchards, a comparison of the defect profile for each is given in 
+
+
+```{r}
+#| label: fig-DefectHeatMap
+#| fig-cap: "Comparison of top 10 defects from the Apatu Farm orchards"
+#| fig-align: center
+#| out-width: 96%
+#| fig-asp: 0.7
+
+SampQtyByOrch <- DefectAssessments |>
+  left_join(GBD |> select(c(GraderBatchID,Grower,Orchard)),
+            by = "GraderBatchID") |>
+        filter(Season == 2025,
+               Grower == {{grower}}) |>
+        group_by(Orchard,GraderBatchID) |>
+        summarise(SampleQty = sum(SampleQty, na.rm=T),
+                  .groups = "drop") |>
+        group_by(Orchard) |>
+        summarise(SampleQty = sum(SampleQty),
+                  .groups = "drop")
+
+POByOrch <- GBD |>
+        filter(Season == 2025,
+               Presize == "Field bin",
+               Grower == {{grower}}) |>
+        group_by(Orchard) |>
+        summarise(RejectKgs = sum(RejectKgs),
+                  InputKgs = sum(InputKgs),
+                  .groups = "drop") |>
+        mutate(Packout = 1-RejectKgs/InputKgs) |>
+        select(-c(RejectKgs,InputKgs))
+
+DA2025byOrch <- DefectSummary |>
+  left_join(GBD |> select(c(GraderBatchID,Grower,Orchard)),
+            by = "GraderBatchID") |>
+  filter(Season == 2025,
+         Grower == {{grower}}) |>
+  select(-SampleQty) |>
+  group_by(Orchard,Defect) |>
+  summarise(DefectQty = sum(DefectQty),
+            .groups = "drop") |>
+  left_join(SampQtyByOrch, by = c("Orchard")) |>
+  left_join(POByOrch, by = c("Orchard")) |>
+  mutate(DefProp = (1-Packout)*DefectQty/SampleQty) 
+
+SampQtyPop <- DefectAssessments |>
+  filter(Season == 2025) |>
+  group_by(GraderBatchID) |>
+  summarise(SampleQty = max(SampleQty, na.rm=T),
+            .groups = "drop") |>
+  summarise(SampleQty = sum(SampleQty, na.rm=T))
+      
+POPop <- GBD |>
+  filter(Season == 2025,
+         Presize == "Field bin") |>
+  summarise(InputKgs = sum(InputKgs, na.rm=T),
+            RejectKgs = sum(RejectKgs, na.rm=T)) |>
+        mutate(Packout = 1-RejectKgs/InputKgs) |>
+        select(-c(RejectKgs,InputKgs))
+
+DA2025pop <- DefectSummary |>
+  filter(Season == 2025) |>
+  left_join(GBD |> select(c(GraderBatchID,Grower,Orchard,RejectKgs,InputKgs)),
+            by = "GraderBatchID") |>
+        group_by(Defect) |>
+        summarise(DefectQty = sum(DefectQty)) |>
+        mutate(SampleQty = SampQtyPop[[1]],
+               Packout = POPop[[1]],
+               DefProp = (1-Packout)*DefectQty/SampleQty,
+               DefPerc = scales::percent(DefProp, 0.1),
+               Source = "Population") 
+
+top_ten <- DA2025pop |>
+        arrange(desc(DefProp)) |>
+        slice_head(n=10) |>
+        pull(Defect)
+
+DA2025byOrch |>  
+    filter(Defect %in% top_ten) |>
+    mutate(Defect = factor(Defect, levels = top_ten)) |>
+    ggplot(aes(x=Defect, y=Orchard)) +
+    geom_tile(aes(fill = DefProp)) +
+    geom_text(aes(label = scales::percent(DefProp, accuracy=0.1)), size = 3.0) +
+    scale_fill_gradient(low = "white", 
+                        high = "#a9342c") +
+        labs(x = "Top ten defects", 
+             y = "Orchard") +
+        ggthemes::theme_economist() +
+        theme(axis.title.x = element_text(margin = margin(t = 10)),
+              axis.title.y = element_text(margin = margin(r = 10)),
+              panel.grid.major.x=element_blank(), 
+              panel.grid.minor.x=element_blank(), 
+              panel.grid.major.y=element_blank(), 
+              panel.grid.minor.y=element_blank(),
+              axis.text.x = element_text(angle=45, hjust = 1,vjust=1,size = 8),
+              axis.text.y = element_text(angle=0, hjust = 1,size = 8),
+              plot.title = element_text(size = 14, face = "bold"),
+              strip.text = element_text(size = 9),
+              plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+              legend.position = "none") 
+
+```
+
+# Phytosanitary performance
+
+Rockit™ apples exports to jurisdictions that have Official Assurance Programmes (OAPs). These provide a prescriptive set of instructions that must be complied with in order to be able to export to that particular jurisdiction. The OAPs include the grower requirements, Pack-house requirements (including registration), packing requirements (including detailed inspection regimens), storage and export requirements (including active registration). A specific register of excluded pests, diseases and disorders and their respective threshold are listed. OAPs exist for the following jurisdictions:
+
+-   Australia
+-   West Australia
+-   China
+-   Japan
+-   Russia
+-   Thailand
+-   Taiwan
+
+Of these seven areas, Rockit™ apples actively exports to three (China, Japan and Taiwan). Of these three, Taiwan is the most restrictive and prescriptive and therefore is the OAP that is used to set the phytosanitary programme.
+
+@tbl-interceptions compares the number of interceptions for the monitored pests and diseases for 2024 and 2025 and the pool versus `r grower`. @Fig-phytoPerformanceGrower is a visual representation of the incidence of the major market excluding pests and compares all of the `r grower` orchards for 2024 and 2025. @Fig-ByOrchard2025 shows the same data for 2025 by individual orchard.
+
+```{r}
+#| label: tbl-interceptions
+#| tbl-cap: !expr glue::glue("comparison of the number of pest interceptions between 2024 and 2025 and between the pool and {params$grower}")
+
+con <- DBI::dbConnect(odbc::odbc(),    
+                      Driver = "ODBC Driver 18 for SQL Server", 
+                      Server = "abcrepldb.database.windows.net",  
+                      Database = "ABCPackerRepl",   
+                      UID = "abcadmin",   
+                      PWD = "Trauts2018!",
+                      Port = 1433
+)
+
+PhytoAss <- DBI::dbGetQuery(con,
+                            "SELECT 
+	                              AssessmentDefectID,
+	                              qad.AssessmentID,
+	                              Season,
+	                              GraderBatchID,
+	                              GraderBatchMPILotID,
+	                              Defect,
+	                              DefectQty,
+	                              SampleQty,
+	                              dt.MktDefectCode,
+	                              AssessmentDateTime
+                            FROM qa_Assessment_DefectT AS qad
+                            INNER JOIN
+	                              (
+	                              SELECT
+		                                DefectID,
+		                                Defect,
+		                                MktDefectCode
+	                              FROM qa_DefectT
+	                              ) AS dt
+                            ON dt.DefectID = qad.DefectID
+                            INNER JOIN
+	                              (
+	                              SELECT
+		                                AssessmentID,
+		                                GraderBatchID,
+		                                TemplateID,
+		                                SampleQty,
+		                                SeasonID,
+		                                GraderBatchMPILotID,
+		                                AssessmentDateTime
+	                              FROM qa_AssessmentT
+	                              ) AS qa
+                            ON qa.AssessmentID = qad.AssessmentID
+                            INNER JOIN
+	                              (
+	                              SELECT
+		                                SeasonID,
+		                                SeasonDesc AS Season
+	                              FROM sw_SeasonT
+	                              ) AS st
+                            ON st.SeasonID = qa.SeasonID
+                            INNER JOIN
+	                              (
+	                              SELECT 
+		                                DISTINCT pmr.PIPReqID,
+		                                pipr.MktDefectCode,
+		                                pipr.DeclarationDesc
+	                              FROM pip_Market_RequirementT AS pmr
+	                              LEFT JOIN
+		                                (
+		                                SELECT 
+			                                  MktDefectCode,
+			                                  prp.PIPReqID,
+			                                  PercentLimit,
+			                                  ThresholdQty,
+			                                  DeclarationDesc
+		                                FROM pip_Requirement_PestT AS prp
+		                                LEFT JOIN
+			                                  pip_RequirementT AS pr
+		                                ON pr.PIPReqID = prp.PIPReqID
+		                                ) AS pipr
+	                              ON pipr.PIPReqID = pmr.PIPReqID
+	                              WHERE PIPMarketCode IN ('CHN','TWN')
+	                              AND ThresholdQty = 0.0000
+	                              ) pip
+                            ON pip.MktDefectCode = dt.MktDefectCode
+                            WHERE dt.MktDefectCode IS NOT NULL
+                            AND TemplateID = 10")
+
+GraderBatchMPILot <- DBI::dbGetQuery(con,
+                                "SELECT 
+	                                  GraderBatchMPILotID,
+	                                  gb.GraderBatchID,
+	                                  MPILotNo,
+	                                  ctg.CompanyName AS Grower,
+	                                  FarmCode AS RPIN,
+	                                  FarmName AS Orchard,
+	                                  SubdivisionCode AS ProductionSite,
+	                                  PackDate,
+	                                  HarvestDate
+                                FROM ma_Grader_Batch_MPI_LotT AS gbml
+                                LEFT JOIN
+	                                  ma_Grader_BatchT AS gb
+                                ON gb.GraderBatchID = gbml.GraderBatchID
+                                INNER JOIN
+	                                  sw_FarmT AS ft
+                                ON ft.FarmID = gb.FarmID
+                                INNER JOIN
+	                                  sw_SubdivisionT AS subt
+                                ON subt.SubdivisionID = gb.SubdivisionID
+                                INNER JOIN
+	                                  sw_SeasonT AS st
+                                ON st.SeasonID = gb.SeasonID
+                                LEFT JOIN
+                                    sw_CompanyT AS ctg
+                                ON ctg.CompanyID = ft.GrowerCompanyID")
+
+PIPReq <- DBI::dbGetQuery(con,
+                          "SELECT 
+	                            GraderBatchMPILotPIPRequirementID,
+	                            GraderBatchMPILotID,
+	                            gbmlpr.PIPReqID,
+	                            DeclarationDesc,
+	                            PIPGroup,
+	                            MktDefectCode,
+	                            PercentLimit,
+	                            ThresholdQty
+                          FROM ma_Grader_Batch_MPI_Lot_PIP_RequirementT AS gbmlpr
+                          INNER JOIN
+	                            pip_RequirementT AS prt
+                          ON prt.PIPReqID = gbmlpr.PIPReqID
+                          INNER JOIN
+	                            pip_Requirement_PestT AS prp
+                          ON prp.PIPReqID = gbmlpr.PIPReqID")
+
+Cartons <- DBI::dbGetQuery(con,
+                           "SELECT 
+                                Season, 
+	                              GraderBatchMPILotID, 
+	                              COUNT(CartonNo) AS Cartons 
+	                          FROM ma_CartonT AS ct
+                            INNER JOIN
+	                              (
+	                              SELECT
+		                                SeasonID,
+		                                SeasonDesc AS Season
+	                              FROM sw_SeasonT
+	                              ) AS st
+                            ON st.SeasonID = ct.SeasonID
+                            WHERE CartonExistsFlag = 1
+                            GROUP BY Season, GraderBatchMPILotID")
+
+MPILots <- DBI::dbGetQuery(con,
+                           "SELECT 
+                                GraderBatchMPILotID,
+	                              gb.GraderBatchID,
+	                              PackDate,
+	                              Season
+                            FROM ma_Grader_Batch_MPI_LotT AS gbml
+                            INNER JOIN
+	                              ma_Grader_BatchT AS gb
+                            ON gb.GraderBatchID = gbml.GraderBatchID
+                            INNER JOIN
+	                              (
+	                              SELECT
+		                                SeasonID,
+		                                SeasonDesc AS Season
+	                              FROM sw_SeasonT
+	                              ) AS st
+                            ON st.SeasonID = gb.SeasonID")
+
+DBI::dbDisconnect(con)
+
+#============================Pool data==========================================
+
+phytoAssSummary <- PhytoAss  |>
+  group_by(GraderBatchMPILotID, Defect, MktDefectCode) |>
+  summarise(Season = max(Season, na.rm=T),
+            DefectQty = sum(DefectQty, na.rm = T),
+            SampleQty = sum(SampleQty, na.rm = T),
+            .groups = "drop") |>
+  left_join(GraderBatchMPILot, by = "GraderBatchMPILotID")
+  
+temp <- phytoAssSummary |>
+  left_join(PIPReq, by = c("GraderBatchMPILotID", "MktDefectCode")) |>
+  filter(!is.na(PIPReqID)) |>
+  mutate(storageDays = as.integer(PackDate - HarvestDate))
+
+#===========================Now filtered for grower=============================
+
+phytoAssSummaryGrower <- phytoAssSummary  |>
+  filter(Grower == {{grower}}) 
+
+tempGrower <- phytoAssSummaryGrower |>
+  left_join(PIPReq, by = c("GraderBatchMPILotID", "MktDefectCode")) |>
+  filter(!is.na(PIPReqID)) |>
+  mutate(storageDays = as.integer(PackDate - HarvestDate))
+
+
+#============================Population calculation=============================
+
+buggedOutMPILots <- temp |>
+  filter(!(MktDefectCode %in% c("LLT", "ROT009"))) |>
+  ungroup() |>
+  group_by(Season, GraderBatchMPILotID) |>
+  summarise(batches = n(),
+            .groups = "drop") |>
+  group_by(Season) |>
+  summarise(`With interceptions` = n())
+
+MPILotSummary <- MPILots  |>
+  group_by(Season) |>
+  summarise(Total = n()) |>
+  arrange(Season) 
+
+boMPILotSummaryPool <- buggedOutMPILots |>
+  left_join(MPILotSummary, by = "Season") |>
+  mutate(`% bugged out` = `With interceptions`/Total) |>
+  select(-c(`With interceptions`,Total)) |>
+  pivot_wider(names_from = Season,
+              values_from = `% bugged out`) |>
+  mutate(Orchard = "Pool") |>
+  relocate(Orchard, .before = `2024`) |>
+  rename(`2024 % bugged out` = `2024`,
+         `2025 % bugged out` = `2025`)
+
+#===============================Do the same for Grower==========================
+
+buggedOutMPILotsGrower <- tempGrower |>
+  filter(!(MktDefectCode %in% c("LLT", "ROT009"))) |>
+  ungroup() |>
+  group_by(Season, Orchard, GraderBatchMPILotID) |>
+  summarise(batches = n(),
+            .groups = "drop") |>
+  group_by(Season,Orchard) |>
+  summarise(`With interceptions` = n()) |>
+  pivot_wider(id_cols = Orchard,
+              names_from = Season,
+              values_from = `With interceptions`)
+
+MPILotSummaryGrower <- MPILots  |>
+  left_join(GBD |>
+              select(c(GraderBatchID,Grower,Orchard)),
+            by = "GraderBatchID") |>
+  filter(Grower == {{grower}}) |>
+  group_by(Season,Orchard) |>
+  summarise(Total = n()) |>
+  pivot_wider(id_cols = Orchard,
+              names_from = Season,
+              values_from = Total)
+
+
+boMPILotSummary <- buggedOutMPILotsGrower |>
+  left_join(MPILotSummaryGrower, by = "Orchard") 
+  
+boMPILotSummaryTot <- boMPILotSummary |>
+  summarise(across(.cols = c(`2024.x`:`2025.y`), ~sum(.))) |>
+  mutate(Orchard = "Apatu Farms total") |>
+  relocate(Orchard, .before = `2024.x`)
+
+AggSummaryTable <- boMPILotSummary |>
+  bind_rows(boMPILotSummaryTot) |>
+  mutate(`2024 % bugged out` = `2024.x`/`2024.y`,
+         `2025 % bugged out` = `2025.x`/`2025.y`) |>
+  select(-c(`2024.x`,`2024.y`,`2025.x`,`2025.y`)) |>
+  bind_rows(boMPILotSummaryPool) |>
+  mutate(across(.cols = c(`2024 % bugged out`,`2025 % bugged out`), ~scales::percent(.,0.1))) 
+
+
+ AggSummaryTable |>
+   flextable::flextable() |>
+   flextable::set_header_labels(
+      `2024 % bugged out` = "2024",
+      `2025 % bugged out` = "2025"
+    ) |>
+   flextable::add_header_row(colwidths = c(1, 2),
+                   values = c("", "% MPI Lots bugged out")) |>
+   flextable::align(align = "center", part = "header") |> 
+   flextable::align(j=c(2,3), align = "right", part = "body") |>
+   flextable::bold(bold = TRUE, part="header") |>
+   flextable::bold(i=c(5,6), bold = TRUE, part="body") |>
+   flextable::hline(i=c(4,5), part="body") |>
+   flextable::autofit() |>
+   flextable::fit_to_width(max_width = 7)
+   
+
+```
+
+```{r}
+#| label: fig-phytoPerformanceGrower
+#| tbl-cap: "Phytosanitary performance on production in 2024 and 2025 for entire Apatu Farms"
+#| fig-align: center
+#| out-width: 96%
+#| fig-asp: 0.7
+
+PhytoByPestInterception <- PhytoAss |>
+  left_join(GBD |>
+              select(c(GraderBatchID,Grower,Orchard)),
+            by = "GraderBatchID") |>
+  filter(Grower == {{grower}}) |>
+  mutate(AssessmentDate = as.Date(AssessmentDateTime)) |>
+  group_by(Season,GraderBatchMPILotID,Defect) |>
+  summarise(DefectQty = sum(DefectQty),
+            .groups = "drop") |>
+  left_join(MPILots |> select(-c(Season)), 
+            by = "GraderBatchMPILotID") |>
+  group_by(Season,Defect) |>
+  summarise(DefectQty = sum(DefectQty),
+            .groups = "drop") 
+
+DefectOrder <- PhytoByPestInterception |>
+  filter(Season == 2024) |>
+  arrange(DefectQty) |>
+  pull(Defect)
+
+
+PhytoByPestInterception |>
+  mutate(Defect = factor(Defect,levels=DefectOrder)) |>
+  ggplot(aes(Defect, DefectQty)) +
+  geom_col(colour = "#48762e", fill = "#48762e", alpha = 0.7) +
+  coord_flip() +
+  facet_wrap(~Season) +
+  scale_fill_manual(values = c("#a9342c","#48762e","#526280","#f6c15f")) +
+  scale_colour_manual(values = c("#a9342c","#48762e","#526280","#f6c15f")) +
+  scale_y_continuous(breaks = c(0,25,50,75,100)) +
+  ggthemes::theme_economist() + 
+  theme(axis.title.x = element_text(margin = margin(t = 7), size = 10),
+        axis.title.y = element_text(margin = margin(r = 7), size = 10),
+        axis.text.y = element_text(size = 10, hjust=1),
+        axis.text.x = element_text(size = 10),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        plot.title = element_text(margin = margin(b = 10)),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8),
+        strip.text = element_text(margin = margin(b=2, t=2), size = 10),
+        strip.background = element_rect(fill="#fbf4af"))
+  
+
+```
+
+```{r}
+#| label: fig-ByOrchard2025
+#| tbl-cap: !expr glue::glue("the effect of phytosanitary performance on production in 2022 and 2023 for {params$grower}")
+#| fig-align: center
+#| out-width: 96%
+#| fig-asp: 0.7
+
+PhytoByPestInterceptionOrch <- PhytoAss |>
+  left_join(GBD |>
+              select(c(GraderBatchID,Grower,Orchard)),
+            by = "GraderBatchID") |>
+  filter(Grower == {{grower}}) |>
+  mutate(AssessmentDate = as.Date(AssessmentDateTime)) |>
+  group_by(Season,Orchard,GraderBatchMPILotID,Defect) |>
+  summarise(DefectQty = sum(DefectQty),
+            .groups = "drop") |>
+  left_join(MPILots |> select(-c(Season)), 
+            by = "GraderBatchMPILotID") |>
+  group_by(Season,Orchard,Defect) |>
+  summarise(DefectQty = sum(DefectQty),
+            .groups = "drop") 
+
+
+PhytoByPestInterceptionOrch |>
+  filter(Season == 2025) |>
+  mutate(Defect = factor(Defect,levels=DefectOrder)) |>
+  ggplot(aes(Defect, DefectQty)) +
+  geom_col(colour = "#48762e", fill = "#48762e", alpha = 0.7) +
+  coord_flip() +
+  facet_wrap(~Orchard) +
+  scale_fill_manual(values = c("#a9342c","#48762e","#526280","#f6c15f")) +
+  scale_colour_manual(values = c("#a9342c","#48762e","#526280","#f6c15f")) +
+  scale_y_continuous(breaks = c(0,2,4,6,8,10)) +
+  ggthemes::theme_economist() + 
+  theme(axis.title.x = element_text(margin = margin(t = 7), size = 10),
+        axis.title.y = element_text(margin = margin(r = 7), size = 10),
+        axis.text.y = element_text(size = 10, hjust=1),
+        axis.text.x = element_text(size = 10),
+        plot.background = element_rect(fill = "#F7F1DF", colour = "#F7F1DF"),
+        plot.title = element_text(margin = margin(b = 10)),
+        legend.text = element_text(size = 8),
+        legend.title = element_text(size = 8),
+        strip.text = element_text(margin = margin(b=2, t=2), size = 10),
+        strip.background = element_rect(fill="#fbf4af"))
+
+```

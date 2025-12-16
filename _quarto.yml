@@ -1,0 +1,46 @@
+project:
+  title: "2025 harvest and post harvest report"
+
+titlepage-footer: |
+      Rockit Innovation\
+      Technical Report\
+      [https://www.rockitapple.com/](https://www.rockitapple.com)\
+titlepage-geometry: ["top=0.5in", "bottom=1in", "right=1in", "left=1in"]
+titlepage-include-file:
+      - tex/copyright.tex
+author:
+  - name: Stuart Dykes
+    affiliations:
+      - name: Rockit Global Limited
+        address: 22 Irongate Road East, Hastings 4175, New Zealand
+bibliography: phytoRef.bib
+pdf-engine: lualatex
+mainfont: Geograph
+sansfont: Geograph
+number-sections: true
+toc: true
+format: 
+  titlepage-pdf:
+    titlepage: vline
+    documentclass: scrartcl
+    classoption: ["oneside", "open=any"]
+    titlepage-bg-image: "img/VerticalLogo.png"
+    titlepage-theme:
+      elements: ["\\vfill", "\\titleblock", "\\authorblock",  "\\affiliationblock", "\\dateblock", "\\vfill", "\\footerblock"]
+      title-fontstyle: ["huge", "bfseries"]
+      subtitle-fontstyle: "Large"
+      footer-fontstyle: "normalsize"
+      author-style: "superscript-with-and"
+      author-fontstyle: "large"
+      affiliation-style: "numbered-list-with-correspondence"
+      affiliation-fontstyle: "large"
+      affiliation-space-after: "0pt"
+      bg-image-size: "0.5\\paperwidth"
+      bg-image-location: "LLCorner"
+      vrule-width: "1pt"
+      vrule-align: "left"
+      vrule-color: "black"
+
+
+
+
